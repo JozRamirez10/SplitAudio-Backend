@@ -12,6 +12,7 @@ import java.util.stream.Stream;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 
+import com.app.splitaudio.constants.Constants;
 import com.app.splitaudio.orchestrator.clients.SplitMetubeClient;
 import com.app.splitaudio.orchestrator.dtos.requests.SplitMetubeDtoRequest;
 
@@ -29,7 +30,7 @@ public class SplitMetubePipeline extends BasePipeline {
 
     private static final String QUALITY = "best";
 
-    private static final String AUDIO_FORMAT = "wav";
+    private static final String AUDIO_FORMAT = Constants.App.WAV;
 
     private static final long THREAD_SLEEP = 2000L;
 
