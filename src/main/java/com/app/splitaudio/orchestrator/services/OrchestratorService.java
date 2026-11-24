@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -25,11 +26,11 @@ import com.app.splitaudio.orchestrator.enums.jobs.JobStatus;
 import com.app.splitaudio.orchestrator.pipelines.SplitAudioPipeline;
 import com.app.splitaudio.orchestrator.pipelines.SplitMetronomePipeline;
 import com.app.splitaudio.orchestrator.pipelines.SplitMetubePipeline;
-import com.app.splitaudio.orchestrator.utils.AudioFileUtils;
 import com.app.splitaudio.songs.dtos.requests.SongDtoRequest;
 import com.app.splitaudio.songs.dtos.responses.SongDtoResponse;
 import com.app.splitaudio.songs.services.SongService;
 import com.app.splitaudio.storage.services.MinioService;
+import com.app.splitaudio.utils.AudioFileUtils;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -46,6 +47,10 @@ public class OrchestratorService {
     private final SplitAudioPipeline splitAudioPipeline;
     private final SplitMetronomePipeline splitMetronomePipeline;
     private final SplitMetubePipeline splitMetubePipeline;
+
+    private final AudioSanitizerService audioSanitizerService;
+
+    private final AudioPreviewService audioPreviewService;
     
     @Value("${app.orchestrator.shared_dir}")
     private String shareTmpDir;
@@ -130,18 +135,23 @@ public class OrchestratorService {
         OrchestratorDtoRequest tracks
     ) throws Exception {
 
-        String originalFilename = splitFile.localFilePath().getFileName().toString();
-        String songName = AudioFileUtils.extractSongName(originalFilename);
+        String songName = AudioFileUtils.extractSongName(
+            splitFile.localFilePath().getFileName().toString()
+        );
         String minioBaseFolder = email + "/" + songName + "/";
-
+        
         AtomicBoolean killSwitch = new AtomicBoolean(false);
-
+        
         try {
+            Path processedFilePath = audioSanitizerService.sanitizeChannelsIfNeeded(
+                splitFile.localFilePath()
+            );
+            String originalFilename = processedFilePath.getFileName().toString();
 
             log.info("*** Starting pipelines for song: {}", songName);
 
             CompletableFuture<List<String>> splitAudioPipelineFuture = splitAudioPipeline.run(
-                splitFile.localFilePath(),
+                processedFilePath,
                 minioBaseFolder,
                 originalFilename,
                 splitFile.id(),
@@ -151,22 +161,28 @@ public class OrchestratorService {
 
             CompletableFuture<SplitMetronomeDtoResponse> splitMetronomePipelineFuture = 
                 splitMetronomePipeline.run(
-                
-                splitFile.localFilePath(), 
-                
-                minioBaseFolder,
-                killSwitch
-            );
+                    processedFilePath,
+                    minioBaseFolder,
+                    killSwitch
+                );
 
             CompletableFuture.allOf(splitAudioPipelineFuture, splitMetronomePipelineFuture).join();
             SplitMetronomeDtoResponse metronomeResult = splitMetronomePipelineFuture.join();
 
-            List<String> allTrackPaths = Stream.concat(
+            List<String> separatedTrackPaths = Stream.concat(
                 splitAudioPipelineFuture.join().stream(), 
-                Stream.of(
-                    metronomeResult.outputPath(), 
-                    minioBaseFolder + originalFilename
-                )
+                Stream.of(metronomeResult.outputPath())
+            ).toList();
+
+            Map<String, String> previewObjectKeys = audioPreviewService.generatePreviews(
+                separatedTrackPaths,
+                minioBaseFolder,
+                splitFile.localFilePath().getParent()
+            );
+
+            List<String> allTrackPaths = Stream.concat(
+                separatedTrackPaths.stream(),
+                Stream.of(minioBaseFolder + originalFilename)
             ).toList();
 
             SongDtoResponse songSaved = songService.save(
@@ -177,7 +193,8 @@ public class OrchestratorService {
                     metronomeResult.tuningHz(),
                     metronomeResult.musicalKey(),
                     minioBaseFolder,
-                    allTrackPaths
+                    allTrackPaths,
+                    previewObjectKeys
                 )
             );
 
@@ -194,8 +211,8 @@ public class OrchestratorService {
             minioService.deleteFolder(minioBaseFolder);
             throw new Exception("Pipeline processing failed ", e);
         } finally {
-            log.info("*** Cleaning up original uploaded file: {}", 
-                splitFile.localFilePath());
+            log.info("*** Cleaning up temporary workspace: {}", 
+                splitFile.localFilePath().getParent());
             FileSystemUtils.deleteRecursively(splitFile.localFilePath().getParent());
         }
     }    
