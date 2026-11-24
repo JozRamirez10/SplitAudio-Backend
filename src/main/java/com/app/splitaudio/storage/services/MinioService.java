@@ -1,17 +1,22 @@
 package com.app.splitaudio.storage.services;
 
 import java.io.InputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.app.splitaudio.constants.Constants;
 
+import io.minio.GetObjectArgs;
 import io.minio.GetPresignedObjectUrlArgs;
 import io.minio.Http.Method;
 import io.minio.ListObjectsArgs;
@@ -20,15 +25,14 @@ import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
 import io.minio.Result;
 import io.minio.messages.Item;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class MinioService {
 
-    private final MinioClient minioClient;
+    private final MinioClient internalMinioClient;
+    private final MinioClient publicMinioClient;
 
     @Value("${minio.bucket-name}")
     private String bucketName;
@@ -36,14 +40,29 @@ public class MinioService {
     @Value("${minio.expiration-hours}")
     private int expirationHours;
 
+    public MinioService(
+        @Qualifier("internalMinioClient") MinioClient internalMinioClient,
+        @Qualifier("publicMinioClient") MinioClient publicMinioClient
+    ) {
+        this.internalMinioClient = internalMinioClient;
+        this.publicMinioClient = publicMinioClient;
+    }
+
     public String uploadFile(Path localFilePath, String objectName) {
+        try {
+            String detectedType = Files.probeContentType(localFilePath);
+            return uploadFile(localFilePath, objectName, detectedType);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to detect content type: " + e.getMessage(), e);
+        }
+    }
+
+    public String uploadFile(Path localFilePath, String objectName, String contentType) {
 
         log.info("*** Uploading Local file to MinIO: {}/{}", bucketName, objectName);
 
         try (InputStream is = Files.newInputStream(localFilePath)) {
-            String contentType = Files.probeContentType(localFilePath);
-
-            minioClient.putObject(
+            internalMinioClient.putObject(
                 PutObjectArgs.builder()
                     .bucket(bucketName)
                     .object(objectName)
@@ -63,12 +82,24 @@ public class MinioService {
         }
     }
 
-    public void deleteFolder(String folderPrefix) {
+    public InputStream getObject(String objectName) {
+        try {
+            return internalMinioClient.getObject(
+                GetObjectArgs.builder()
+                    .bucket(bucketName)
+                    .object(objectName)
+                    .build()
+            );
+        } catch (Exception e) {
+            throw new RuntimeException("Error streaming object from MinIO: " + objectName, e);
+        }
+    }
 
+    public void deleteFolder(String folderPrefix) {
         log.info("*** Triggering deletion for prefix: {}", folderPrefix);
 
         try {
-            Iterable<Result<Item>> results = minioClient.listObjects(
+            Iterable<Result<Item>> results = internalMinioClient.listObjects(
                 ListObjectsArgs.builder()
                     .bucket(bucketName)
                     .prefix(folderPrefix)
@@ -87,7 +118,7 @@ public class MinioService {
             }
 
             for (String objectName : objectsToDelete) {
-                minioClient.removeObject(
+                internalMinioClient.removeObject(
                     RemoveObjectArgs.builder()
                         .bucket(bucketName)
                         .object(objectName)
@@ -105,15 +136,40 @@ public class MinioService {
     }
 
     public String getPresignedUrl(String objectName) {
+        return generatePresignedUrl(objectName, null);
+    }
+
+    public String getPresignedDownloadUrl(String objectName, String downloadFilename) {
+        String asciiFallback = downloadFilename
+            .replaceAll("[^\\x20-\\x7E]", "_")
+            .replace("\"", "");
+        String encodedFilename = URLEncoder.encode(downloadFilename, StandardCharsets.UTF_8)
+            .replace("+", "%20");
+
+        String contentDisposition = String.format(
+            "attachment; filename=\"%s\"; filename*=UTF-8''%s",
+            asciiFallback, encodedFilename
+        );
+
+        return generatePresignedUrl(
+            objectName, 
+            Map.of("response-content-disposition", contentDisposition)
+        );
+    }
+
+    private String generatePresignedUrl(String objectName, Map<String, String> extraQueryParams) {
         try {
-            return minioClient.getPresignedObjectUrl(
-                GetPresignedObjectUrlArgs.builder()
+            GetPresignedObjectUrlArgs.Builder builder = GetPresignedObjectUrlArgs.builder()
                 .method(Method.GET)
                 .bucket(bucketName)
                 .object(objectName)
-                .expiry(expirationHours, TimeUnit.HOURS)
-                .build()
-            );
+                .expiry(expirationHours, TimeUnit.HOURS);
+
+            if (extraQueryParams != null && !extraQueryParams.isEmpty()) {
+                builder.extraQueryParams(extraQueryParams);
+            }
+
+            return publicMinioClient.getPresignedObjectUrl(builder.build());
         } catch (Exception e) {
             throw new RuntimeException("Error generating presigned URL for: " + objectName, e);
         }
