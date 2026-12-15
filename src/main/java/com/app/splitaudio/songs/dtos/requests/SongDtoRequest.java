@@ -1,6 +1,7 @@
 package com.app.splitaudio.songs.dtos.requests;
 
 import java.util.List;
+import java.util.Map;
 
 public record SongDtoRequest(
     String userEmail,
@@ -9,5 +10,6 @@ public record SongDtoRequest(
     Float tuningHz,
     String musicalKey,
     String minioFolder,
-    List<String> uploadedObjectKeys
+    List<String> uploadedObjectKeys,
+    Map<String, String> previewObjectKeys
 ) {}

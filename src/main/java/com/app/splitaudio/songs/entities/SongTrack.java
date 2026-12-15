@@ -40,4 +40,6 @@ public class SongTrack {
     @Column(name = "minio_object_key", nullable = false, length = 512)
     private String minioObjectKey;
 
+    @Column(name = "preview_object_key", length = 512)
+    private String previewObjectKey;
 }

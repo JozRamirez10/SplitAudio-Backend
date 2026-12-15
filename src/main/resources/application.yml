@@ -31,6 +31,9 @@ spring:
     open-in-view: false
     properties:
       "[hibernate.jdbc.time_zone]": ${TZ:America/Mexico_City}
+  mvc:
+    async:
+      request-timeout: 1200000
 
 server:
   port: ${PORT:8080}
@@ -57,6 +60,7 @@ python:
 
 minio:
   url: ${MINIO_URL}
+  internal-url: ${MINIO_INTERNAL_URL:${MINIO_URL}}
   access-key: ${MINIO_ACCESS_KEY}
   secret-key: ${MINIO_SECRET_KEY}
   bucket-name: ${MINIO_BUCKET_NAME}

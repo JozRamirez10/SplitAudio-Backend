@@ -21,7 +21,8 @@ FROM amazoncorretto:21-alpine
 
 WORKDIR /app
 
-RUN mkdir -p /app/logs /tmp/split_audio
+RUN apk add --no-cache ffmpeg && \
+    mkdir -p /app/logs /tmp/split_audio
 
 COPY --from=builder /app/split-audio/target/*.jar split-audio.jar
 

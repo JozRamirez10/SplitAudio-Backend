@@ -5,5 +5,6 @@ import java.util.UUID;
 public record SongTrackDtoResponse(
     UUID id,
     String trackType,
-    String presignedUrl
+    String presignedUrl,
+    String previewUrl
 ) {}

@@ -1,4 +1,4 @@
-package com.app.splitaudio.orchestrator.utils;
+package com.app.splitaudio.utils;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -9,14 +9,19 @@ import com.app.splitaudio.constants.Constants;
 
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
+@Slf4j
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public final class AudioFileUtils {
 
     public static String extractSongName(String filename) {
-        return filename.contains(".") 
-            ? filename.substring(0, filename.lastIndexOf(".")) 
-            : filename;
+        return stripExtension(filename);
+    }
+    
+    public static String stripExtension(String filename) {
+        int lastDot = filename.lastIndexOf('.');
+        return lastDot > 0 ? filename.substring(0, lastDot) : filename;
     }
 
     public static Path resolveNormalizePath(Path baseDir, String filename) {
@@ -36,6 +41,20 @@ public final class AudioFileUtils {
         if (Constants.ALLOWED_EXTENSIONS.stream().noneMatch(lowerCaseName::endsWith)) {
             throw new IllegalArgumentException("Unsupported file format. Allowed extensions: " + 
                 Constants.ALLOWED_EXTENSIONS);
+        }
+    }
+
+    public static String extractFilename(String pathOrKey) {
+        int lastSlash = pathOrKey.lastIndexOf('/');
+        return lastSlash >= 0 ? pathOrKey.substring(lastSlash + 1) : pathOrKey;
+    }
+
+    public static void deleteQuietly(Path path) {
+        if (path == null) return;
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            log.warn("*** Could not delete temp file: {}", path);
         }
     }
 }
