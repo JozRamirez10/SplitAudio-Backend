@@ -4,11 +4,12 @@
 ![Java](https://img.shields.io/badge/Java-21-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)
 ![Spring Boot](https://img.shields.io/badge/Spring_Boot-4-6DB33F?style=for-the-badge&logo=spring&logoColor=white)
 ![OpenFeign](https://img.shields.io/badge/Spring_Cloud-OpenFeign-6DB33F?style=for-the-badge&logo=spring&logoColor=white)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-Audio_Processing-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)
 ![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?style=for-the-badge&logo=mysql&logoColor=white)
 ![MinIO](https://img.shields.io/badge/MinIO-S3_Storage-C72E49?style=for-the-badge&logo=minio&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 
-The core orchestration backend for the **SplitAudio** ecosystem. This microservice coordinates audio ingestion (local uploads and YouTube downloads), asynchronous AI stem separation, metronome/BPM/key analysis, object storage management in MinIO, and relational metadata persistence in MySQL.
+The core orchestration backend for the **SplitAudio** ecosystem. This microservice coordinates audio ingestion (local uploads and YouTube downloads), automated audio channel sanitization, asynchronous AI stem separation, metronome/BPM/key analysis, AAC preview generation for multitrack DAW playback, streaming ZIP downloads, object storage management in MinIO, and relational metadata persistence in MySQL.
 
 ---
 
@@ -16,11 +17,12 @@ The core orchestration backend for the **SplitAudio** ecosystem. This microservi
 
 - **Framework:** Java 21 & Spring Boot 4
 - **Inter-Service Communication:** Spring Cloud OpenFeign with OkHttp
+- **Audio Processing:** FFmpeg (channel RMS analysis, Dual-Mono sanitization, and concurrent `.m4a` AAC preview transcoding)
 - **Database:** MySQL 8 (Spring Data JPA / Hibernate with `@EntityGraph` optimization)
-- **Object Storage:** MinIO (S3-compatible) with dynamic presigned URLs
+- **Object Storage:** MinIO (S3-compatible) with split internal/public clients and dynamic presigned URLs
 - **Job Queue & Caching:** Single-thread `ExecutorService` + Caffeine Cache
 - **Build Tool:** Maven
-- **Infrastructure:** Docker & Docker Compose (Multi-stage Alpine build)
+- **Infrastructure:** Docker & Docker Compose (Multi-stage Alpine build with bundled FFmpeg)
 
 ### 🧩 Ecosystem Microservices
 
@@ -30,7 +32,7 @@ SplitAudio is designed as a distributed, polyglot architecture. Java/Spring Boot
 2. **[Split-Metronome](https://github.com/JozRamirez10/Split-Metronome):** Python service that analyzes the original track to detect BPM, tuning frequency (Hz), and musical key, generating a synchronized metronome audio track.
 3. **[Storage-MinIO](https://github.com/JozRamirez10/Storage-MinIO):** Lightweight Python helper running alongside the AI worker to download source audio and batch-upload separated stems directly to MinIO.
 4. **MeTube (`alexta69/metube:latest`):** Self-hosted YouTube audio downloader configured to extract `.wav` files directly into a shared volume.
-5. **MinIO:** Centralized S3-compatible object storage for serving separated tracks via time-limited presigned URLs.
+5. **MinIO:** Centralized S3-compatible object storage for serving separated tracks and lightweight DAW audio previews via time-limited presigned URLs.
 
 ### 🧠 Key Architectural Decisions
 
@@ -39,6 +41,9 @@ SplitAudio is designed as a distributed, polyglot architecture. Java/Spring Boot
 - **Strategy & Template Method Patterns:** Sub-stem separation uses `StemProcessor` and `AbstractStemProcessor` to isolate instrument-specific API calls, while `BasePipeline` standardizes async execution, logging, and error handling.
 - **Parallel Pipelines with Kill Switch:** Audio separation and metronome generation run concurrently via `CompletableFuture`. A shared `AtomicBoolean` kill switch immediately aborts sibling pipelines and triggers automatic MinIO/local rollbacks if any step fails.
 - **Controlled Concurrency & Garbage Collection:** Incoming async jobs are queued through a single-threaded executor (`JobManagerService`) backed by Caffeine Cache to prevent overloading the AI workers. A scheduled task (`OrchestratorGarbageCollectorTask`) runs every 6 hours to purge orphan temporary files older than 2 hours.
+- **Automated Audio Sanitization & AAC Previews:** Before launching pipelines, `AudioSanitizerService` analyzes per-channel RMS levels via FFmpeg (`astats`) and automatically converts mono tracks or stereo files with dead/severely imbalanced channels into centered Dual-Mono WAV audio to preserve vocal/chorus separation accuracy. Once separated, `AudioPreviewService` concurrently transcodes stems into lightweight `.m4a` (AAC 128k, 44.1kHz, `+faststart`) previews for low-latency DAW playback. All external FFmpeg calls are centralized through the thread-safe `FfmpegExecutor`.
+- **Dual MinIO Client Architecture:** `MinioConfig` and `MinioService` split storage operations into `internalMinioClient` (`MINIO_INTERNAL_URL`) for high-speed backend transfers and `publicMinioClient` (`MINIO_URL`) for generating externally reachable presigned URLs for direct downloads and audio previews.
+- **Memory-Safe Streaming ZIP Downloads:** `GET /api/songs/{id}/download-zip` streams uncompressed (`Deflater.NO_COMPRESSION`) metadata-named ZIP archives directly from MinIO via `StreamingResponseBody` without buffering large WAV files in memory, supported by an extended 20-minute async request timeout (`spring.mvc.async.request-timeout: 1200000`).
 
 ---
 
@@ -49,15 +54,17 @@ SplitAudio-Backend/
 ├── src/
 │   └── main/
 │       ├── java/com/app/splitaudio/
-│       │   ├── constants/       # Centralized application constants
+│       │   ├── constants/       # Centralized application and audio constants
 │       │   ├── exceptions/      # Global exception handler and custom exceptions
-│       │   ├── orchestrator/    # Pipelines, Feign clients, stem processors, job queue, GC task, services and REST controllers
-│       │   ├── songs/           # Entities, repositories, services and REST controllers
-│       │   └── storage/         # MinIO client configuration and storage service
+│       │   ├── executors/       # Thread-safe external process runners (FfmpegExecutor)
+│       │   ├── orchestrator/    # Pipelines, Feign clients, stem processors, sanitizer, preview generator, job queue, GC task, services and REST controllers
+│       │   ├── songs/           # Entities, repositories, streaming ZIP service and REST controllers
+│       │   ├── storage/         # Dual MinIO client configuration (internal/public) and storage service
+│       │   └── utils/           # Shared file naming, normalization, and cleanup utilities (AudioFileUtils)
 │       └── resources/
 │           └── application.yml  # Environment-driven configuration (dev/prod profiles)
 ├── docker-compose.yml           # Self-contained stack (MySQL + Backend)
-├── Dockerfile                   # Multi-stage Amazon Corretto 21 Alpine build
+├── Dockerfile                   # Multi-stage Amazon Corretto 21 Alpine build (with FFmpeg)
 ├── .env.example                 # Environment variables template
 └── README.md
 ```
@@ -71,6 +78,7 @@ SplitAudio-Backend/
 - Java 21
 - Maven 3.8+
 - Docker & Docker Compose
+- **FFmpeg** *(bundled in the Docker image; required locally on `PATH` when running with Maven)*
 - Running instances of **MinIO**, **Split-Audio**, **Split-Metronome**, **Storage-MinIO**, and **MeTube**
 
 ### Environment Setup
@@ -83,6 +91,7 @@ This project relies on a `.env` file for all runtime configurations.
    ```
 2. Fill in your database credentials, MinIO keys, shared directories, and microservice URLs.
    - **Docker Note:** When running via `docker-compose.yml`, set `DB_HOST=mysql` and `DB_PORT=3306` so the backend connects to the internal MySQL container.
+   - **MinIO Note:** Configure `MINIO_URL` with the externally reachable address (used for presigned download and preview URLs) and `MINIO_INTERNAL_URL` with the local or internal Docker network address for fast server-side transfers.
 
 ### Installation & Execution
 
